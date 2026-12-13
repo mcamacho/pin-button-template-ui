@@ -47,6 +47,33 @@ export interface StorageAdapter<T> {
 }
 
 /**
+ * Thrown when the browser's localStorage is full.
+ */
+export class StorageQuotaError extends Error {
+  constructor() {
+    super('Storage quota exceeded. Please delete old sessions to free up space.');
+    this.name = 'StorageQuotaError';
+  }
+}
+
+/**
+ * Detect a "storage full" error across browsers (Chrome/Safari: QuotaExceededError,
+ * Firefox: NS_ERROR_DOM_QUOTA_REACHED, legacy numeric codes 22 / 1014).
+ */
+export function isQuotaError(error: unknown): boolean {
+  const e = error as { name?: string; code?: number; message?: string } | null;
+  if (!e) return false;
+  return (
+    e instanceof StorageQuotaError ||
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014 ||
+    /quota/i.test(e.message || '')
+  );
+}
+
+/**
  * Date serialization helpers for localStorage
  */
 function serializeValue(value: unknown): string {
@@ -125,8 +152,8 @@ export class LocalStorageAdapter<T> implements StorageAdapter<T> {
       const serialized = serializeValue(value);
       localStorage.setItem(prefixedKey, serialized);
     } catch (error: any) {
-      if (error.name === 'QuotaExceededError') {
-        throw new Error('Storage quota exceeded. Please delete old sessions to free up space.');
+      if (isQuotaError(error)) {
+        throw new StorageQuotaError();
       }
       throw error;
     }

@@ -7,6 +7,7 @@ import { Session, SessionData } from '@/models/Session';
 import { ImageAsset, ImageAssetData } from '@/models/ImageAsset';
 import { ButtonArea, ButtonAreaData } from '@/models/ButtonArea';
 import { PrintConfiguration } from '@/models/PrintConfiguration';
+import { isQuotaError } from '@/utils/storage';
 
 export interface AppController {
   // Initialization
@@ -392,7 +393,11 @@ export class PinButtonApp implements AppController {
       return updatedSession;
     } catch (error) {
       console.error('Failed to save session:', error);
-      this.showError('Failed to save session');
+      this.showError(
+        isQuotaError(error)
+          ? 'Browser storage is full. Delete old sessions, then try again.'
+          : 'Failed to save session'
+      );
       throw error;
     }
   }
@@ -475,21 +480,25 @@ export class PinButtonApp implements AppController {
         throw new Error(loadResult.error || 'Failed to load image');
       }
 
+      // Shrink before storing: full-size originals fill the ~5MB localStorage after a few uploads
+      const optimized = await this.imageService.downscaleForStorage(loadResult.imageData!);
+
       // Generate thumbnail
-      const thumbnailUrl = await this.imageService.generateThumbnail(
-        loadResult.imageData!,
-        200,
-        200
-      );
+      const thumbnailUrl = await this.imageService.generateThumbnail(optimized.dataUrl, 200, 200);
+
+      // Remember the image being replaced so we can free its storage
+      const previousAssetId = buttonAreaId
+        ? this.currentSession?.getButtonArea(buttonAreaId)?.imageAssetId ?? null
+        : null;
 
       // Create image asset
       const imageData = await this.databaseService.createImageAsset({
         filename: file.name,
-        mimeType: file.type,
-        width: loadResult.width!,
-        height: loadResult.height!,
-        fileSize: file.size,
-        dataUrl: loadResult.imageData!,
+        mimeType: optimized.dataUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+        width: optimized.width,
+        height: optimized.height,
+        fileSize: Math.floor((optimized.dataUrl.length * 3) / 4),
+        dataUrl: optimized.dataUrl,
         thumbnailUrl
       });
 
@@ -502,6 +511,11 @@ export class PinButtonApp implements AppController {
         await this.databaseService.updateButtonArea(buttonAreaId, {
           imageAssetId: imageAsset.id
         });
+
+        // Free the storage used by the image this one replaced (if no other button uses it)
+        if (previousAssetId && previousAssetId !== imageAsset.id) {
+          await this.releaseImageIfUnused(previousAssetId);
+        }
 
         // Update the modal display to show the new image
         if (this.modalComponent && this.currentSession) {
@@ -520,6 +534,17 @@ export class PinButtonApp implements AppController {
       this.showError(error instanceof Error ? error.message : 'Failed to upload image');
       throw error;
     }
+  }
+
+  private async releaseImageIfUnused(assetId: string): Promise<void> {
+    // Any session (including this one, already persisted) may still reference it
+    const sessions = await this.databaseService.listSessions(true);
+    for (const session of sessions) {
+      const areas = await this.databaseService.getButtonAreasBySession(session.id);
+      if (areas.some(a => a.imageAssetId === assetId)) return;
+    }
+    await this.databaseService.deleteImageAsset(assetId);
+    this.loadedImageAssets.delete(assetId);
   }
 
   async handleImageDrop(files: FileList, buttonAreaId?: string): Promise<void> {
@@ -625,7 +650,13 @@ export class PinButtonApp implements AppController {
 
     } catch (error) {
       console.error('Failed to save modal changes:', error);
-      this.showError('Failed to save button settings');
+      this.showError(
+        isQuotaError(error)
+          ? 'Browser storage is full. Delete old sessions or images, then try again.'
+          : error instanceof Error && error.message
+            ? `Failed to save button settings: ${error.message}`
+            : 'Failed to save button settings'
+      );
     }
   }
 

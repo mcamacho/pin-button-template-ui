@@ -2,7 +2,7 @@ import { Session, SessionData } from '@/models/Session';
 import { ButtonArea, ButtonAreaData } from '@/models/ButtonArea';
 import { ImageAsset, ImageAssetData } from '@/models/ImageAsset';
 import { PrintConfiguration, PrintConfigurationData } from '@/models/PrintConfiguration';
-import { LocalStorageAdapter } from '@/utils/storage';
+import { LocalStorageAdapter, isQuotaError } from '@/utils/storage';
 
 interface DatabaseServiceInterface {
   // Session Management
@@ -56,7 +56,41 @@ export class DatabaseService implements DatabaseServiceInterface {
   }
 
   async initialize(): Promise<void> {
-    // localStorage adapter is ready to use immediately
+    // Free space held by images no button references (left over from replaced uploads)
+    try {
+      await this.cleanupUnusedImages(0);
+    } catch (error) {
+      console.warn('Failed to clean up unused images:', error);
+    }
+  }
+
+  /**
+   * Run a storage write; if localStorage is full, purge orphaned images and retry once.
+   */
+  private withQuotaRecovery(write: () => void): void {
+    try {
+      write();
+    } catch (error) {
+      if (!isQuotaError(error)) throw error;
+      if (this.purgeUnusedImages() === 0) throw error;
+      write();
+    }
+  }
+
+  private purgeUnusedImages(): number {
+    const used = new Set<string>();
+    for (const key of this.buttonAreaStorage.keys()) {
+      const area = this.buttonAreaStorage.get(key);
+      if (area?.imageAssetId) used.add(area.imageAssetId);
+    }
+    let deleted = 0;
+    for (const id of this.imageAssetStorage.keys()) {
+      if (!used.has(id)) {
+        this.imageAssetStorage.delete(id);
+        deleted++;
+      }
+    }
+    return deleted;
   }
 
   async close(): Promise<void> {
@@ -94,15 +128,7 @@ export class DatabaseService implements DatabaseServiceInterface {
     const updated = { ...existing, ...updates, updatedAt: new Date() };
     Session.fromData(updated); // Validate the data
 
-    try {
-      this.sessionStorage.set(id, updated);
-    } catch (error: any) {
-      if (error.message && error.message.includes('Storage quota exceeded')) {
-        console.error('Storage quota exceeded:', error);
-        throw new Error('Storage quota exceeded. Please delete old sessions to free up space.');
-      }
-      throw error;
-    }
+    this.withQuotaRecovery(() => this.sessionStorage.set(id, updated));
 
     return updated;
   }
@@ -147,7 +173,7 @@ export class DatabaseService implements DatabaseServiceInterface {
   async createButtonArea(buttonAreaData: Omit<ButtonAreaData, 'id'>): Promise<ButtonAreaData> {
     const buttonArea = new ButtonArea(buttonAreaData);
     const data = buttonArea.toData();
-    this.buttonAreaStorage.set(data.id, data);
+    this.withQuotaRecovery(() => this.buttonAreaStorage.set(data.id, data));
     return data;
   }
 
@@ -163,7 +189,7 @@ export class DatabaseService implements DatabaseServiceInterface {
 
     const updated = { ...existing, ...updates };
     ButtonArea.fromData(updated); // Validate the data
-    this.buttonAreaStorage.set(id, updated);
+    this.withQuotaRecovery(() => this.buttonAreaStorage.set(id, updated));
     return updated;
   }
 
@@ -189,7 +215,7 @@ export class DatabaseService implements DatabaseServiceInterface {
   async createImageAsset(imageData: Omit<ImageAssetData, 'id' | 'uploadedAt' | 'lastUsedAt'>): Promise<ImageAssetData> {
     const imageAsset = new ImageAsset(imageData);
     const data = imageAsset.toData();
-    this.imageAssetStorage.set(data.id, data);
+    this.withQuotaRecovery(() => this.imageAssetStorage.set(data.id, data));
     return data;
   }
 
@@ -204,7 +230,7 @@ export class DatabaseService implements DatabaseServiceInterface {
     }
 
     const updated = { ...existing, ...updates };
-    this.imageAssetStorage.set(id, updated);
+    this.withQuotaRecovery(() => this.imageAssetStorage.set(id, updated));
     return updated;
   }
 
