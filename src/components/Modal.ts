@@ -328,6 +328,8 @@ export class ModalComponent implements IModalComponent {
     if (file && this.imageChangeCallback) {
       this.imageChangeCallback(file);
     }
+    // Allow picking the same file again (otherwise the browser fires no change event)
+    input.value = '';
   }
 
   validateForm(): ValidationResult {

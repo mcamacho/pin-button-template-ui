@@ -233,6 +233,45 @@ export class ImageService implements ImageServiceInterface {
     });
   }
 
+  /**
+   * Shrink an image so it fits comfortably in localStorage (~5MB total):
+   * scale the longest side down to maxDimension and re-encode as JPEG.
+   * Returns the original if re-encoding would not make it smaller.
+   */
+  async downscaleForStorage(
+    imageData: string,
+    maxDimension = 1200,
+    quality = 0.85
+  ): Promise<{ dataUrl: string; width: number; height: number }> {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Failed to get canvas context'));
+          return;
+        }
+        canvas.width = width;
+        canvas.height = height;
+        ctx.fillStyle = '#ffffff'; // JPEG has no alpha
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length >= imageData.length && scale === 1) {
+          resolve({ dataUrl: imageData, width: img.width, height: img.height });
+        } else {
+          resolve({ dataUrl, width, height });
+        }
+      };
+      img.onerror = () => reject(new Error('Failed to load image for optimization'));
+      img.src = imageData;
+    });
+  }
+
   async optimizeForStorage(imageData: string, quality = 0.8): Promise<string> {
     return new Promise((resolve, reject) => {
       const img = new Image();
